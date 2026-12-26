@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.pytest_cache/
+成果/
+*.xls
+*.xlsx

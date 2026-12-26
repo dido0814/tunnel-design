@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>箱涵設計工具</title>
+<style>
+:root{--ink:#1c2733;--sub:#5b6875;--line:#d3dae1;--bg:#f3f5f7;--card:#fff;--acc:#1f5fa8;--bad:#b0302a;--ok:#23734a;--fill:#dfe5ea}
+@media(prefers-color-scheme:dark){:root{--ink:#e6ebf0;--sub:#9fabb7;--line:#38434e;--bg:#151b21;--card:#1e262e;--acc:#7db2ee;--bad:#f08a83;--ok:#7bcf9f;--fill:#33404c}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Microsoft JhengHei","PingFang TC","Noto Sans TC","WenQuanYi Zen Hei",sans-serif}
+header{padding:16px 24px 0}h1{font-size:21px;margin:0}h2{font-size:15px;margin:0 0 10px}
+main{display:grid;grid-template-columns:minmax(340px,440px) 1fr;gap:16px;padding:14px 24px 32px;align-items:start}
+@media(max-width:900px){main{grid-template-columns:1fr;padding:12px}}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;min-width:0}
+main>div{display:grid;gap:16px;min-width:0}
+fieldset{border:0;border-top:1px solid var(--line);margin:14px 0 0;padding:10px 0 0}legend{font-weight:700;font-size:14px;padding-right:8px}
+.f{display:grid;grid-template-columns:1fr 150px 62px;gap:8px;align-items:center;margin:6px 0}.f.w{grid-template-columns:1fr}
+.f small{grid-column:1/-1;color:var(--sub);font-size:12px;margin-top:-6px}.f span{color:var(--sub);font-size:13px}
+input,select{font:inherit;width:100%;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--ink)}
+.f select{grid-column:2/4}.f.w input,.f.w select{grid-column:1}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.go{display:grid;gap:8px;position:sticky;bottom:0;background:var(--card);padding:12px 0 2px;margin-top:8px;border-top:1px solid var(--line)}
+button{font:inherit;padding:9px 14px;border-radius:6px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer}
+button.p{background:var(--acc);color:var(--card);font-weight:700}button:disabled{opacity:.5;cursor:default}
+svg{width:100%;height:auto;max-height:360px;display:block}svg text{fill:var(--ink)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left}td.n,th.n{text-align:right}
+.scroll{overflow-x:auto}.bad{color:var(--bad);font-weight:700}.ok{color:var(--ok);font-weight:700}.sub{color:var(--sub);font-size:13px}
+.files{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.files a{border:1px solid var(--line);border-radius:5px;padding:5px 10px;color:var(--acc);text-decoration:none}
+img{width:100%;background:#fff;border:1px solid var(--line);border-radius:5px;margin-top:10px}ul{margin:6px 0;padding-left:20px}
+</style></head><body>
+<header><h1>箱涵設計工具</h1></header>
+<main><section><form id="form" novalidate><div class="f w"><label for="NAME">工程名稱</label><input id="NAME" maxlength="60" placeholder="箱涵"></div><div id="fields"></div>
+<div class="go"><button class="p" id="sap" type="button">SAP2000 分析並產生計算書、設計圖</button><button id="try" type="button">先試算（不開 SAP2000）</button></div></form></section>
+<div><section><h2>斷面預覽</h2><div id="pre"></div></section>
+<section aria-live="polite"><h2>結果</h2><div id="out" class="sub">填好尺寸後按左下的按鈕。</div></section></div></main>
+<script>
+const $=i=>document.getElementById(i),E=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a))n in e?e[n]=v:e.setAttribute(n,v);e.append(...k);return e};
+let spec=[],touched=new Set();
+const val=()=>Object.fromEntries(spec.map(s=>[s.key,$(s.key).value]));
+function toggle(){const v=val(),b=v.TYPE==="bridge",off={TM:v.N==="1",P:!b,OL:!b,Q:b,ENV:v.N==="3",KV:v.ENV==="template"&&v.N!=="3"};
+ for(const s of spec)$("f_"+s.key).hidden=!!off[s.key];draw(v)}
+function draw(v){const n=+v.N,[S,H,D,tt,tb,tw,tm,F]=["S","H","D","TT","TB","TW","TM","F"].map(k=>+v[k]);
+ if(![S,H,D,tt,tb,tw,tm,F].every(x=>x>=0&&x<50)||!S||!H){$("pre").textContent="尺寸不完整";return}
+ const B=n*S+(n-1)*tm+2*tw,T=H+tt+tb,g=Math.min(D,T*.5),u=Math.max(B,T)/26,m=u*3.2,NS="http://www.w3.org/2000/svg";
+ const o=document.createElementNS(NS,"svg");o.setAttribute("viewBox",`${-m} ${-g-m*.8} ${B+2*m} ${T+g+m*1.9}`);o.setAttribute("role","img");o.setAttribute("aria-label",`${n} 孔箱涵，總寬 ${B.toFixed(2)} m，總高 ${T.toFixed(2)} m`);
+ const add=(t,a,s)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(s)e.textContent=s;o.append(e)};
+ let d=`M0 0H${B}V${T}H0Z`;for(let i=0;i<n;i++){const a=tw+i*(S+tm),b=a+S,p=tt,q=tt+H;d+=`M${a+F} ${p}L${a} ${p+F}V${q-F}L${a+F} ${q}H${b-F}L${b} ${q-F}V${p+F}L${b-F} ${p}Z`}
+ add("path",{d,fill:"var(--fill)",stroke:"var(--ink)","stroke-width":u*.09,"fill-rule":"evenodd"});
+ add("path",{d:`M${-m*.6} ${-g}H${B+m*.6}`,stroke:"var(--sub)","stroke-width":u*.08,"stroke-dasharray":u*.4});
+ const t=(x,y,s,a="middle")=>add("text",{x,y,"font-size":u,"text-anchor":a},s);
+ t(B/2,-g-u*.4,`覆土 ${D} m${D>g?"（示意）":""}`);for(let i=0;i<n;i++)t(tw+i*(S+tm)+S/2,tt+H/2+u*.3,`${S}×${H}`);
+ t(B/2,T+u*1.5,`總寬 ${B.toFixed(2)} m　總高 ${T.toFixed(2)} m`);
+ if(v.TYPE==="bridge"&&+v.P)for(let i=0;i<n;i++){const x=tw+i*(S+tm)+S/2+u*(i?0:0)+S*.22;add("path",{d:`M${x} ${-g-u*1.3}V${-g}m${-u*.3} ${-u*.45}l${u*.3} ${u*.45}l${u*.3} ${-u*.45}`,fill:"none",stroke:"var(--bad)","stroke-width":u*.12})}
+ $("pre").replaceChildren(o)}
+async function go(sap){const b=[$("sap"),$("try")];b.forEach(x=>x.disabled=true);const out=$("out");out.className="";out.textContent="計算中…";
+ try{const r=await fetch("/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sap,input:{...val(),NAME:$("NAME").value,_confirmed:[...touched]}})}),j=await r.json();if(!r.ok)throw Error(j.error);
+  for(;;){await new Promise(f=>setTimeout(f,500));const s=await(await fetch("/job/"+j.id)).json();if(s.error)throw Error(s.error);if(s.done){show(j.id,s.result);break}out.textContent=s.log.at(-1)||"計算中…"}
+ }catch(e){out.replaceChildren(E("p",{className:"bad",textContent:e.message==="Failed to fetch"?"工具已關閉，請重新執行 start.bat":e.message}))}
+ b.forEach(x=>x.disabled=false)}
+function table(h,rows){const t=E("table",{},E("tr",{},...h.map((x,i)=>E("th",{textContent:x,className:i?"n":""}))));for(const r of rows)t.append(E("tr",{},...r.map((x,i)=>E("td",{textContent:x,className:(i?"n ":"")+(x==="不符"?"bad":x==="符合"?"ok":"")}))));return E("div",{className:"scroll"},t)}
+function show(id,r){const u=f=>`/file/${id}/${encodeURIComponent(f)}`,o=$("out"),yn=x=>x?"符合":"不符";
+ o.replaceChildren(E("p",{className:r.failures.length?"bad":"ok",textContent:r.failures.length?"檢核不符，需修改":"檢核全部符合"}),
+  E("p",{className:"sub",textContent:(r.sap?"內力來源：SAP2000":"試算，未經 SAP2000")+`。每公尺混凝土 ${r.concrete} m³、鋼筋 ${r.steel} kg。`}),
+  E("ul",{},...r.failures.map(x=>E("li",{className:"bad",textContent:x})),...r.warnings.map(x=>E("li",{textContent:x}))),
+  E("div",{className:"files"},...r.files.map(f=>E("a",{href:u(f),textContent:f,target:"_blank"}))),
+  table(["鋼筋","配置"],r.bars.map(b=>[`${b.no}　${b.role}`,b.bar])),E("p"),
+  table(["彎矩檢核","範本 M","設計 M","控制項","使用率","判定"],r.checks.map(c=>[c.label,c.Mt.toFixed(2),c.M.toFixed(2),c.why,c.use.toFixed(2),yn(c.ok)])),E("p"),
+  table(["剪力檢核","使用率","判定"],r.shear.map(c=>[c.label,c.use.toFixed(2),yn(c.ok)])),
+  E("img",{src:u("drawing-2.png"),alt:"配筋圖"}),E("img",{src:u("drawing-1.png"),alt:"結構尺寸圖"}))}
+fetch("/spec").then(r=>r.json()).then(s=>{spec=s;const g={};for(const x of s){g[x.group]??=$("fields").appendChild(E("fieldset",{},E("legend",{textContent:x.group})));
+  const i=x.range&&!Array.isArray(x.range)?E("select",{id:x.key},...Object.entries(x.range).map(([k,t])=>new Option(t,k,k===x.default,k===x.default))):E("input",{id:x.key,value:x.default,...(x.range?{type:"number",step:"any",min:x.range[0],max:x.range[1]}:{})});
+  i.addEventListener("input",()=>{touched.add(x.key);toggle()});
+  const f=E("div",{className:"f"+(x.range?"":" w"),id:"f_"+x.key},E("label",{htmlFor:x.key,textContent:x.label}),i);if(Array.isArray(x.range))f.append(E("span",{textContent:x.unit}));if(x.note)f.append(E("small",{textContent:x.note}));g[x.group].append(f)}toggle()});
+$("sap").onclick=()=>go(true);$("try").onclick=()=>go(false);$("form").onsubmit=e=>e.preventDefault();
+</script></body></html>

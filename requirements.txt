@@ -1,0 +1,5 @@
+numpy
+matplotlib
+ezdxf
+python-docx
+comtypes; sys_platform == "win32"
