@@ -7,10 +7,10 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH as AL, WD_TAB_ALIGNMENT, WD_TAB_LE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
-from .design import cover_rule, fya
+from .design import FLOAT, cover_rule, fya, weights
 from .drawing import concrete
 from .model import CASES, COMBOS
-from .params import SPEC, show
+from .params import SPEC, column, show
 
 FONT = "Microsoft JhengHei"
 
@@ -57,7 +57,7 @@ class Doc:
                 e.text = x
             r._r.append(e)
 
-    def cover(self, name, lines, note):
+    def cover(self, name, lines, note, who):
         d = self.d
         for text, size, before in ((name, 24, 150), ("結構計算書", 30, 24)):
             q = d.add_paragraph()
@@ -75,6 +75,9 @@ class Doc:
         r.font.color.rgb = RGBColor(0xB0, 0x20, 0x20)
         t = d.add_table(rows=2, cols=4, style="Table Grid")
         for c, x in zip(t.rows[0].cells, ("設計單位", "設計", "校核", "核定／技師簽證")):
+            c.paragraphs[0].alignment = AL.CENTER
+            c.paragraphs[0].add_run(x)
+        for c, x in zip(t.rows[1].cells, who):
             c.paragraphs[0].alignment = AL.CENTER
             c.paragraphs[0].add_run(x)
         t.rows[1].height = Cm(2.4)
@@ -145,8 +148,12 @@ class Doc:
             q._p.insert(at, e)
         self.heads.append((n, t, name))
 
-    def p(self, t, bad=False, style=None):
-        r = self.d.add_paragraph(style=style).add_run(t)
+    def p(self, t, bad=False, style=None, head=False):
+        q = self.d.add_paragraph(style=style)
+        r = q.add_run(t)
+        if head:
+            r.bold = q.paragraph_format.keep_with_next = True
+            q.paragraph_format.space_before = Pt(8)
         if bad:
             r.bold, r.font.color.rgb = True, RGBColor(0xB0, 0x20, 0x20)
 
@@ -191,7 +198,7 @@ def write(fn, ctx):
     lfd = p.METHOD == "lfd"
     co, ci, fcm = cover_rule(p)
     d.cover(p.NAME, [show(p, "TYPE") + "　" + show(p, "N"), f"淨寬 {p.S:g} m × 淨高 {p.H:g} m，覆土 {p.D:g} m", ctx.date],
-            "檢核不符，不可採用" if r.failures else "試算本，未經 SAP2000 分析" if not ctx.sap else "")
+            "檢核不符，不可採用" if r.failures else "試算本，未經 SAP2000 分析" if not ctx.sap else "", (p.ORG[:30], p.BY[:20]))
     d.toc()
     d.h("設計摘要")
     d.p(f"{show(p, 'TYPE')}，{show(p, 'N')}，淨寬 {p.S:g} m × 淨高 {p.H:g} m，覆土 {p.D:g} m。計算日期 {ctx.date}。")
@@ -208,7 +215,7 @@ def write(fn, ctx):
         d.p("注意：" + t, style="List Bullet")
     d.p("適用條件：淨寬小於 6 m、兩側覆土高度與側壓對稱、車行方向與箱涵斜交 60°～120°。載重工況與配筋編號依公司箱涵試算表；檢核依交通部「公路橋梁設計規範」（98 年版，含 104.4.13 第七、十二章修訂與 109.1.3 第一章修訂），採"
         + ("強度設計法（載重因數設計）。" if lfd else "容許應力法。"))
-    d.p("未涵蓋：地下水浮力與外水壓、地震、不對稱側壓、溫度與乾縮內力、差異沉陷、縱向分析，以及國道適用的雙軸替代軍用載重（3.6 節）。遇有這些情況須另行計算。")
+    d.p("未涵蓋：外水壓引起的側壓與底版內力、地震、不對稱側壓、溫度與乾縮內力、差異沉陷、縱向分析，以及國道適用的雙軸替代軍用載重（3.6 節）。遇有這些情況須另行計算。")
 
     d.h("一、斷面尺寸")
     B = m.xs[-1] + p.TW
@@ -227,6 +234,11 @@ def write(fn, ctx):
         ["環境", show(p, "EXPO"), "一般環境依表 7.2；臨海依表 12.4、12.5"],
         ["土壤單位重 γ", f"{p.GM:g} kgf/m³", "等值流體重 1920 kgf/m³（3.3 節）"], ["容許承載力 qa", f"{p.QA:g} tf/m²", ""]], [4.5, 4, 8])
     d.p("保護層依規範表 7.2：直接澆置且永久埋於土中者 7.5 cm；露置於土中或大氣中之主鋼筋 5.0 cm。內側以模板澆置，過水面採 5.0 cm。長期滿水、流速大或含砂磨損時宜再加厚。")
+    d.h("地層", 2)
+    d.table(["土層", "深度（m）", "單位重（kgf/m³）", "N 值"], [[n, f"{a:.2f}～{b:.2f}" if b < 1e6 else f"{a:.2f} 以下", f"{g:g}", f"{k:g}"] for n, a, b, g, k in column(p.soil, 0, math.inf)], [5, 4, 4, 3])
+    base = column(p.soil, p.D + p.H + p.TT + p.TB, 1e9)[0]
+    d.p(f"箱涵底面深 {p.D + p.H + p.TT + p.TB:.2f} m，落在{base[0]}層（N={base[4]:g}）。地下水位深 {p.GWL:g} m。載重計算的土壤單位重採 {p.GM:g} kgf/m³。")
+    d.pic(ctx.dir / "strata.png", 11)
     un = [s for s in SPEC if s[0] not in p.confirmed and s[0] in ("GM", "KV", "QA", "P", "OL", "FC", "DL", "WATER") and not (s[0] in ("P", "OL") and p.TYPE == "plain")]
     if un:
         d.p("下列參數沿用程式預設值，請確認是否適用本工程：" + "、".join(f"{s[2]}={show(p, s[0])}{s[3]}" for s in un) + "。", bad=True)
@@ -262,6 +274,7 @@ def write(fn, ctx):
     d.p("範本工況：底版反力均佈，各孔同時載重，輪重置於跨中，端部彎矩再依範本係數加權。", style="List Bullet")
     if ctx.spring:
         d.p(f"補強工況：底版為土彈簧（Kv={p.KV:g} tf/m³，水平取 0.3Kv），" + ("輪重沿頂版逐點移動，各孔可分別有載或無載，取最不利。" if m.live.kind else "載重與範本工況相同。"), style="List Bullet")
+    d.p("構件剛度以全斷面計，計入軸向與剪切變形，E=15000√f'c。")
     d.h("載重工況與組合", 2)
     d.table(["工況", "內容"], [[c, CASES[c]] for c in m.cases], [2, 14])
     names = [n for n in COMBOS if n in r.tables["uniform"]]
@@ -281,6 +294,21 @@ def write(fn, ctx):
         return F[c][els[k].name][e][2]
     d.table(["位置", *m.cases], [[t if p.N > 1 else t.replace("內端", "另一端"), *[f"{at(c, a, k, e):.3f}" for c in m.cases]] for t, a, k, e in pts], [3] + [2] * len(m.cases))
     d.p("正負號：版以下緣受拉為正，邊牆以左側（左牆外側）受拉為正。")
+    d.h("各組合設計彎矩" + ("（乘因數，tf·m/m）" if lfd else "（tf·m/m）"), 2)
+    if lfd:
+        d.p("各組合 Mu＝1.30×(自重＋土壓＋內水)＋2.17×(活載重＋活載側壓)。")
+    if lv.kind == "point":
+        w = weights(p)
+        d.p(f"輪重彎矩先乘範本加權：外端負彎矩 {w[0]:.3f}、跨中正彎矩 {w[1]:.2f}、內端負彎矩 {w[2]:.3f}。")
+
+    def comb(n, mid, k, e):
+        els = m.members[mid].els
+        if k == "m":
+            k = min(range(len(els)), key=lambda i: abs(els[i].s1 - m.members[mid].L / 2))
+        return f"{r.tabu['uniform'][n][mid, els[k].name, e][0]:.2f}"
+    d.table(["位置", *names], [[t if p.N > 1 else t.replace("內端", "另一端"), *[comb(n, a, k, e) for n in names]] for t, a, k, e in pts], [2.4] + [2] * len(names))
+    if ctx.spring:
+        d.p("上表為範本工況。補強工況的控制值列於第六章，組合後加 * 者。")
     if ctx.compare:
         d.h("SAP2000 與程式內建求解器核對", 2)
         d.p("兩者讀同一份模型。各工況取全部桿件兩端彎矩最大差值，容許 2% 峰值＋0.01 tf·m/m。" + ("補強工況的輪重位置很多，只列差值最大的五個。" if ctx.spring else ""))
@@ -290,6 +318,14 @@ def write(fn, ctx):
     d.p("範本工況的載重（含均佈地盤反力）自相平衡，支承反力應為 0。")
     d.h("內力包絡（使用載重，全部組合）", 2)
     d.pic(ctx.dir / "envelope.png", 14.5)
+
+    f = r.flotation
+    if f:
+        d.h("抗浮檢核", 2)
+        d.p(f"空涵、不計活載與側面摩擦。箱涵自重 {f.con:.2f} tf/m，頂版上方土重（水位下取浮單位重）{f.soil:.2f} tf/m，浮力 {f.U:.2f} tf/m。安全係數＝({f.con:.2f}＋{f.soil:.2f})/{f.U:.2f}＝{f.fs:.2f}，要求 {FLOAT:g}（一般採用值）。" + ok(f.fs >= FLOAT), bad=f.fs < FLOAT)
+    d.h("分析結果初步判斷", 2)
+    d.table(["項目", "結果", "判斷"], [list(x[:3]) for x in ctx.judge], [4, 6, 7])
+    d.p("剪力為使用率；鋼筋比為需要鋼筋量與最大鋼筋量（0.75ρb）的比值，超過 0.5 時建議加厚，此為經驗值，非規範規定。")
 
     d.h("五、剪應力檢核")
     d.p("臨界斷面取距牆面（或版面）有效深 d 處，不計填角的有利作用。v=V/(b·d)。")
@@ -311,15 +347,27 @@ def write(fn, ctx):
     if lfd:
         d.p("φMn=0.9·As·fy·(d－a/2)，a=As·fy/(0.85f'c·b)，須大於乘因數彎矩 Mu。端部彎矩取中心線交點值，軸壓力有利，不計。")
         d.p(f"另檢核：最大鋼筋量 0.75ρb（7.3.3）、最小鋼筋量 1.2Mcr 或需要量的 4/3（7.1.6）、裂縫控制 fs≤z/(dc·A)^(1/3)，z={30300 if p.EXPO == 'general' else 23200} kgf/cm，用於 fy>2800 的鋼筋（7.3.10）、疲勞應力幅（7.3.9）。")
-        hd = ["位置", "Mu", "組合", "鋼筋編號", "需要 As", "使用 As", "φMn", "fs／限值", "疲勞幅／限值", "控制項", "判定"]
-        val = lambda k: [f"{k.phiMn:.2f}", f"{k.fs:.0f}／{k.lim:.0f}" if k.lim < 1e6 else f"{k.fs:.0f}／－"]
     else:
         d.p("As=M/(fs·j·d)，k=1/(1+fs/(n·fc))，j=1－k/3。最小鋼筋量取 1.2Mcr 所需量與 4/3 倍需要量的較小者（7.1.6）。端部彎矩取中心線交點值，軸壓力有利，不計。")
-        hd = ["位置", "M", "組合", "鋼筋編號", "需要 As", "使用 As", "fc", "fs／容許", "疲勞幅／限值", "控制項", "判定"]
-        val = lambda k: [f"{k.fc:.0f}", f"{k.fs:.0f}／{k.lim:.0f}"]
-    d.table(hd, [[c.label, f"{c.Mu:.2f}", c.c, "+".join(str(r.marks[x]) for x in c.roles), f"{c.chk.need:.2f}", f"{c.chk.As:.2f}", *val(c.chk), f"{c.chk.df:.0f}／{c.chk.ff:.0f}", f"{c.chk.why.removesuffix('應力').removesuffix('控制')} {c.chk.r:.2f}", ok(c.chk.ok)] for c in r.checks.values()],
-            [3.3, 1.7, 1.4, 1.3, 1.7, 1.7, 1.7, 2.7, 2.7, 2.2, 1.4])
-    d.p(f"彎矩為 tf·m/m，As 為 cm²/m，應力為 kgf/cm²。" + ("" if lfd else f"混凝土容許壓應力 {0.4 * p.FC:.0f} kgf/cm²。"))
+
+    for i, (g, nm) in enumerate((("roof", "頂版"), ("base", "底版"), ("wall", "邊牆"), ("mid", "中隔牆")), 1):
+        cs = [c for c in r.checks.values() if c.group == g]
+        if not cs:
+            continue
+        d.h(f"({i}) {nm}　厚 {cs[0].T:.0f} cm", 2)
+        K = [c.chk for c in cs]
+        rows = [["控制組合", *[c.c for c in cs]], ["使用載重 M（tf·m）", *[f"{c.M:.2f}" for c in cs]]]
+        if lfd:
+            rows.append(["乘因數 Mu（tf·m）", *[f"{c.Mu:.2f}" for c in cs]])
+        rows += [["有效深 d（cm）", *[f"{k.d:.1f}" for k in K]], ["需要 As（cm²）", *[f"{k.req:.2f}" if k.req < 1e6 else "斷面不足" for k in K]], ["最小 As（cm²）", *[f"{min(k.amin, k.req * 4 / 3):.2f}" for k in K]],
+                 ["採用鋼筋", *["＋".join(f"{r.bars[x][0]}@{r.bars[x][1]:g}" for x in c.roles) for c in cs]], ["鋼筋編號", *["＋".join(str(r.marks[x]) for x in c.roles) for c in cs]], ["使用 As（cm²）", *[f"{k.As:.2f}" for k in K]]]
+        if lfd:
+            rows += [["φMn（tf·m）", *[f"{k.phiMn:.2f}" for k in K]], ["fs／裂縫限值", *[f"{k.fs:.0f}／{k.lim:.0f}" if k.lim < 1e6 else f"{k.fs:.0f}／－" for k in K]]]
+        else:
+            rows += [["fs／容許", *[f"{k.fs:.0f}／{k.Fs}" for k in K]], ["fc／容許", *[f"{k.fc:.0f}／{k.Fc:.0f}" for k in K]]]
+        rows += [["疲勞幅／限值", *[f"{k.df:.0f}／{k.ff:.0f}" for k in K]], ["控制項與使用率", *[f"{k.why.removesuffix('應力').removesuffix('控制')} {k.r:.2f}" for k in K]], ["判定", *[ok(k.ok) for k in K]]]
+        d.table(["項目", *[c.label.removeprefix(nm) or nm for c in cs]], rows, [3.4] + [3.3] * len(cs))
+    d.p("每 1 m 寬計，應力單位 kgf/cm²。最小 As 取 1.2Mcr 需要量與 4/3 倍需要量的較小者。")
     if ctx.spring:
         d.h("範本工況與補強工況比較", 2)
         d.table(["位置", "範本 M", "設計採用 M", "倍數"], [[c.label, f"{c.Mt:.2f}", f"{c.Mu:.2f}", f"{c.Mu / c.Mt:.2f}" if c.Mt > 0.4 else "－"] for c in r.checks.values()], [5, 3, 3, 3])
@@ -333,7 +381,11 @@ def write(fn, ctx):
     d.h("七、設計成果彙整")
     d.table(["編號", "位置", "鋼筋", "As（cm²/m）", "fy", "每公尺重（kg）"], [[str(q[0]), q[1], f"{q[2]}@{q[3]}" if q[7] else "不需設置", q[4], str(fya(q[2], p)) if q[7] else "－", f"{q[7]:.1f}" if q[7] else "－"] for q in ctx.rows], [1.5, 5.5, 3, 3, 2, 3])
     tot = sum(q[7] for q in ctx.rows)
-    d.p(f"每公尺箱涵：混凝土 {concrete(m):.2f} m³、鋼筋 {tot:.0f} kg（不含搭接與損耗），含筋量 {tot / concrete(m):.0f} kg/m³。鋼筋編號與設計圖 S-02 相同。")
-    d.pic(ctx.dir / "drawing-2.png", 16.5)
+    d.p(f"每公尺箱涵：混凝土 {concrete(m):.2f} m³、鋼筋 {tot:.0f} kg（不含搭接與損耗），含筋量 {tot / concrete(m):.0f} kg/m³。鋼筋編號與設計圖 {p.NO or 'S'}-02 相同。")
+    d.pic(ctx.dir / "drawing-2.png", 14.5)
+    d.h("八、數量計算")
+    d.p(f"箱涵長度 {p.LEN:g} m。開挖每側工作寬 {p.WW:g} m、邊坡 {p.SL:g}（水平/垂直）；鋼筋搭接與損耗以 {p.LOSS:g}% 估算。")
+    d.table(["項目", "單位", "每公尺", "全長", "算式"], [[a, u, f"{x:.2f}", f"{y:,.1f}", h] for a, u, x, y, h in ctx.qty], [3.6, 1.2, 1.8, 2, 8.4])
+    d.p("未計：擋土支撐、抽排水、路面修復、伸縮縫與止水帶、翼牆。")
     d.p("本計算書由程式自動產生，須經負責技師檢核簽認後方可使用。")
     d.finish(fn)

@@ -3,7 +3,7 @@ import itertools
 import math
 from types import SimpleNamespace as NS
 from .model import COMBOS
-from .params import BARS
+from .params import BARS, column
 
 SPACING = (20, 15, 12.5, 10)
 MAIN = ("D13", "D16", "D19", "D22", "D25", "D29", "D32")
@@ -69,15 +69,15 @@ def section(Ms, Mu, dM, T, roles, bars, p):
     ff = 1470 - 0.33 * (fs - df) + 560 * 0.3
     # 最小鋼筋量：1.2 倍開裂彎矩，或需要量的 4/3
     amin = steel(1.2 * 2 * root * 100 * T * T / 6)
+    b1 = 0.85 if p.FC <= 280 else max(0.65, 0.85 - 0.05 * (p.FC - 280) / 70)
+    As_max = 0.75 * 0.85 * b1 * p.FC / Fy * 6120 / (6120 + Fy) * 100 * d
     if p.METHOD == "wsd":
         kb = 1 / (1 + Fs / n / Fc)
-        req, phiMn, lim, As_max = Ms / (Fs * (1 - kb / 3) * d), 0.0, Fs, math.inf
+        req, phiMn, lim = Ms / (Fs * (1 - kb / 3) * d), 0.0, Fs
         items = {"鋼筋應力": fs / Fs, "混凝土應力": fc / Fc}
     else:
         req = steel(Mu)
         phiMn = 0.9 * As * Fy * (d - mm * As / 200)
-        b1 = 0.85 if p.FC <= 280 else max(0.65, 0.85 - 0.05 * (p.FC - 280) / 70)
-        As_max = 0.75 * 0.85 * b1 * p.FC / Fy * 6120 / (6120 + Fy) * 100 * d
         # 裂縫控制（規範 7.3.10）：fy>2800 才需檢核，淨保護層最多計 5 cm
         dc = min(cov, 5) + db / 2
         z = 30300 if p.EXPO == "general" else 23200
@@ -89,6 +89,7 @@ def section(Ms, Mu, dM, T, roles, bars, p):
     items.update({"最小鋼筋量": need / As, "疲勞應力": df / ff})
     why = max(items, key=items.get)
     return NS(Ms=Ms / 1e5, Mu=Mu / 1e5, phiMn=phiMn / 1e5, d=d, As=As, req=req, need=need, fs=fs, lim=lim, fc=fc, Fc=Fc, df=df, ff=ff, As_max=As_max,
+              Fs=Fs, amin=amin,
               items=items, why=why, r=items[why], ok=items[why] <= 1 + 1e-9)
 
 
@@ -104,6 +105,22 @@ def shear_capacity(p, slab, V, M, d, rho):
     else:
         v = min(max((0.25 if w else 0.53) * root, (0.24 if w else 0.504) * root + (77 if w else 176) * rho * vd), (0.42 if w else 0.928) * root)
     return v if w else 0.85 * v
+
+
+FLOAT = 1.2   # 抗浮安全係數一般採用值
+
+
+def flotation(p, B):
+    """抗浮：空涵、不計活載與側面摩擦。每公尺 tf。水位在箱涵底以下時回傳 None。"""
+    top, Ht = p.D, p.H + p.TT + p.TB
+    hw = top + Ht - p.GWL
+    if hw <= 0:
+        return None
+    con = 2.4 * (B * Ht - p.N * (p.S * p.H - 2 * p.F ** 2))
+    dry = sum(g / 1000 * (b - a) for _, a, b, g, _ in column(p.soil, 0, top))
+    soil = B * (dry - max(0.0, top - p.GWL))
+    U = B * min(hw, Ht)
+    return NS(hw=hw, con=con, soil=soil, U=U, fs=(con + soil) / U)
 
 
 # ---------- 內力包絡 ----------
@@ -282,13 +299,14 @@ def run(models, results):
     """models/results: {模式: ...}。回傳全部檢核結果。"""
     m = models["uniform"]
     p = m.p
-    envs, envu, tables = [], [], {}
+    envs, envu, tables, tabu = [], [], {}, {}
     fac = SERVICE if p.METHOD == "wsd" else FACTOR
     for mode, tag in (("uniform", ""), ("spring", "*")):
         if mode in results:
             e, t = envelope(models[mode], results[mode])
             envs.append((tag, e))
-            envu.append((tag, envelope(models[mode], results[mode], fac)[0]))
+            u, tabu[mode] = envelope(models[mode], results[mode], fac)
+            envu.append((tag, u))
             tables[mode] = t
     env, eu = merge(envs), merge(envu)
     Z = demands(m, env, eu)
@@ -328,7 +346,11 @@ def run(models, results):
     sel.update(ls=ls, lw=lw, hn=("D13", sel["cor"][1]) if p.F > 0 else None)
     if not p.F:
         sel.pop("hn")
+    sel.update({k: p.bars[n] for k, n in mk.items() if k in ("ls", "lw", "hn") and k in sel and n in p.bars})
     fail = [f"{c.label}：{c.chk.why}不符（使用率 {c.chk.r:.2f}），需加厚或加大鋼筋" for c in checks.values() if not c.chk.ok]
+    for k, need in (("ls", nls), ("lw", nlw)):
+        if area([sel[k]]) < need - 1e-9:
+            fail.append(f"{ROLE[k]}：每面 {area([sel[k]]):.2f} < 需要量 {need:.2f} cm²/m")
     co, ci, fcm = cover_rule(p)
     for t, v, lo, u in (("外側保護層", p.COVO, co, "cm"), ("內側保護層", p.COVI, ci, "cm"), ("混凝土 f'c", p.FC, fcm, "kgf/cm²")):
         if v < lo:
@@ -343,8 +365,42 @@ def run(models, results):
     warn = []
     if qs and qs.min < -0.05:
         warn.append(f"輪重偏載時底版局部接觸壓力為負（{qs.min:.2f} tf/m²），該處會脫離地盤，線性土彈簧為近似")
+    fl = flotation(p, m.xs[-1] + p.TW)
+    if fl:
+        if fl.fs < FLOAT:
+            fail.append(f"抗浮安全係數 {fl.fs:.2f} < {FLOAT:g}，需加重、加底版外伸或降低水位")
+        warn.append(f"地下水位在箱涵底以上 {fl.hw:.2f} m：抗浮已檢核，但外水壓未計入側壓與底版內力，須另行計算")
     if p.EXPO != "general":
         warn.append("臨海環境：規範表 12.5 的基礎部位保護層為 10 cm，底版若視為基礎請改用 10 cm")
     if p.vehicle and p.P * (1 + p.OL / 100) < 7.3 * 1.25:
         warn.append("重要道路與國道的活載重不得小於 HS20 的 1.25 倍（規範 3.6 節），目前輪重低於此值")
-    return NS(env=env, eu=eu, envs=envs, tables=tables, checks=checks, shear=shear, react=q, qmax=qmax, qs=qs, bars=sel, marks=mk, dist_need=dist_need, long=(nls, nlw), failures=fail, warnings=warn)
+    return NS(env=env, eu=eu, envs=envs, tables=tables, tabu=tabu, checks=checks, shear=shear, flotation=fl, react=q, qmax=qmax, qs=qs, bars=sel, marks=mk, dist_need=dist_need, long=(nls, nlw), failures=fail, warnings=warn)
+
+
+# ---------- 分析結果初步判斷 ----------
+PART = (("TT", "頂版", "roof"), ("TB", "底版", "base"), ("TW", "邊牆", "wall"), ("TM", "中隔牆", "mid"))
+
+
+def judge(m, r):
+    """配筋前先看厚度與基礎是否合理。回傳 ([(項目, 數值, 說明, 等級)], {厚度參數: 建議值 m})。等級 ok／warn／bad。
+    鋼筋比以最大鋼筋量的一半為經濟上限，這是經驗值，不是規範規定。"""
+    p, rows, sug = m.p, [], {}
+    for key, nm, group in PART:
+        if nm not in r.shear:
+            continue
+        s, t = r.shear[nm], getattr(p, key)
+        u, g = s.v / s.va, max(c.chk.req / c.chk.As_max for c in r.checks.values() if c.group == group)
+        add = max(math.ceil(s.d * (u - 1) / 5) * 5 if u > 1 else 0, 10 if g > 1 else 5 if g > 0.5 else 0)
+        if add and t * 100 + add <= 150:
+            sug[key] = round(t + add / 100, 2)
+        note = ("剪力不足，要加厚" if u > 1 else "彎矩過大，要加厚" if g > 1 else "鋼筋會偏多，建議加厚" if g > 0.5
+                else "厚度有餘裕，可試著減 5 cm" if u < 0.6 and g < 0.2 and t >= 0.35 else "厚度合理")
+        rows.append((f"{nm}厚 {t * 100:.0f} cm", f"剪力 {u:.2f}，鋼筋比 {min(g, 9.99):.2f}", note, "bad" if max(u, g) > 1 else "warn" if g > 0.5 else "ok"))
+    q = max(r.qmax, r.qs.max if r.qs else 0)
+    rows.append(("基礎承載力", f"{q:.2f}／{p.QA:g} tf/m²", "承載力不足，要加寬、改良地盤或減輕載重" if q > p.QA else "符合", "bad" if q > p.QA else "ok"))
+    if r.qs:
+        up = r.qs.min < -0.05
+        rows.append(("底版接觸壓力", f"最小 {r.qs.min:.2f} tf/m²", "局部會脫離地盤，土彈簧結果為近似" if up else "全部受壓", "warn" if up else "ok"))
+    f = r.flotation
+    rows.append(("抗浮", f"安全係數 {f.fs:.2f}／{FLOAT:g}" if f else "地下水位低於箱涵底", "符合" if f and f.fs >= FLOAT else "不足，要加重、底版外伸或降低水位" if f else "不需檢核", "ok" if not f or f.fs >= FLOAT else "bad"))
+    return rows, sug

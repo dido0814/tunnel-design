@@ -1,6 +1,7 @@
 """計算書用圖：載重示意與彎矩、剪力包絡。"""
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.patches
 from matplotlib import font_manager
 from matplotlib.figure import Figure
 
@@ -101,3 +102,39 @@ def loads(m, fn):
         ax.set_ylim(-0.6 * h, 1.95 * h)
         ax.text(-1.4 * h, 1.9 * h, t, fontsize=8, va="top")
     fig.savefig(fn)
+
+
+SOILS = (("礫", "#c9b48a", "oo"), ("砂", "#ead9a4", ".."), ("黏", "#b9a7a0", "--"), ("粉", "#d3c5b0", "-."), ("岩", "#a9adb3", "xx"), ("", "#d8bfa0", "//"))
+
+
+def strata(m, fn):
+    """地層剖面與箱涵位置。"""
+    from .params import column
+    p = m.p
+    B, Ht = m.xs[-1] + p.TW, p.H + p.TT + p.TB
+    bot = p.D + Ht
+    deep = max(bot * 1.35, min(sum(x[1] for x in p.soil), bot * 1.8))
+    x0, x1 = -0.55 * B, 1.55 * B
+    fig = _fig(5.6, 3.4)
+    ax = fig.subplots()
+    for name, a, b, g, n in column(p.soil, 0, deep):
+        col, hat = next((c, h) for k, c, h in SOILS if k in name)
+        ax.fill_between([x0, x1], -a, -b, facecolor=col, edgecolor="#8d7a5a", hatch=hat, lw=0.4)
+        ax.text(x1 + 0.03 * B, -(a + b) / 2, f"{name}　γ={g:g}　N={n:g}", fontsize=7, va="center")
+    ax.add_patch(matplotlib.patches.Rectangle((0, -bot), B, Ht, fc="#e3e6ec", ec=INK, lw=1.2))
+    for i in range(p.N):
+        ax.add_patch(matplotlib.patches.Rectangle((p.TW + i * (p.S + p.TM), -(p.D + p.TT + p.H)), p.S, p.H, fc="white", ec=INK, lw=1))
+    ax.plot([x0, x1], [0, 0], color=INK, lw=1.6)
+    if p.GWL < deep:
+        ax.plot([x0, x1], [-p.GWL] * 2, color=BLUE, lw=1.3, ls="--")
+        ax.text(x0, -p.GWL, "地下水位", fontsize=7, color=BLUE, va="bottom")
+    ax.set_xlim(x0, x1 + 0.75 * B)
+    ax.set_ylim(-deep, 0.05 * deep)
+    ax.set_aspect("equal")
+    ax.spines[["top", "right", "bottom"]].set_visible(False)
+    ax.set_xticks([])
+    ax.set_ylabel("深度（m）", fontsize=7)
+    ax.set_yticks(ax.get_yticks(), [f"{abs(v):g}" for v in ax.get_yticks()], fontsize=7)
+    ax.set_ylim(-deep, 0.05 * deep)
+    fig.savefig(fn)
+

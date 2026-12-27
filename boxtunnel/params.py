@@ -1,4 +1,5 @@
 """輸入參數（依公司箱涵試算表）。網頁表單、輸入檢查、計算書參數表都由 SPEC 產生。"""
+import math
 import re
 from types import SimpleNamespace
 
@@ -22,6 +23,8 @@ SPEC = [
     ("TW", "尺寸", "邊牆厚 Tw", "m", 0.35, (0.2, 1.5), ""),
     ("TM", "尺寸", "中隔牆厚 Tm", "m", 0.30, (0.2, 1.5), "單孔時不使用"),
     ("F", "尺寸", "內側填角 F", "m", 0.30, (0, 0.8), "每個內角都有，含中隔牆兩側"),
+    ("SOIL", "土壤", "地層（由上而下）", "", "回填土:1.5:1900:8;砂土:4:1950:15;礫石:6:2050:40", None, "名稱:厚度m:單位重kgf/m³:N值，以分號隔開"),
+    ("GWL", "土壤", "地下水位深度", "m", 10, (0, 100), "自地表起算；用於抗浮檢核"),
     ("GM", "土壤", "土壤單位重", "kgf/m³", 1920, (1200, 2500), "規範 3.3 節等值流體重 1920"),
     ("KV", "土壤", "垂直地盤反力係數", "tf/m³", 2000, (50, 100000), "只用於土彈簧模型"),
     ("QA", "土壤", "容許承載力", "tf/m²", 15, (1, 500), ""),
@@ -39,6 +42,14 @@ SPEC = [
     ("METHOD", "分析", "設計方法", "", "lfd", {"lfd": "強度設計法（載重因數）", "wsd": "容許應力法（同公司範本）"}, "現行規範兩種都可用"),
     ("ENV", "分析", "設計內力", "", "both", {"both": "範本＋補強工況包絡", "template": "只用範本工況"}, "補強：土彈簧、移動輪重、單孔載重"),
     ("BARSET", "分析", "指定鋼筋（留白自動）", "", "", None, "例：1:D25@15, 3:D22@15"),
+    ("LEN", "數量", "箱涵長度", "m", 10, (1, 2000), "全長數量用"),
+    ("WW", "數量", "開挖工作寬", "m", 0.6, (0, 3), "墊底混凝土外緣到坑底邊，每側"),
+    ("SL", "數量", "開挖邊坡", "水平/垂直", 0.5, (0, 3), "0 表示垂直開挖加擋土"),
+    ("LOSS", "數量", "鋼筋搭接與損耗", "%", 10, (0, 30), "估算值，鋼筋表不含搭接"),
+    ("ORG", "計算書", "設計單位", "", "", None, ""),
+    ("BY", "計算書", "設計者", "", "", None, ""),
+    ("NO", "設計圖", "圖號字首", "", "S", None, "例如 S，圖號為 S-01、S-02"),
+    ("SC", "設計圖", "比例", "", "0", {"0": "自動", **{str(i): f"1/{i}" for i in (20, 25, 30, 40, 50, 75, 100, 150, 200)}}, "放不下時會自動改用較小的比例"),
 ]
 KEYS = [s[0] for s in SPEC]
 DEFAULTS = {s[0]: s[4] for s in SPEC}
@@ -48,9 +59,37 @@ def parse_bars(text, n):
     out = {}
     for item in filter(None, re.split(r"[,，、;\s]+", str(text or "").strip())):
         g = re.fullmatch(r"(\d+)[:：][Dd](\d+)@(\d+(?:\.\d+)?)", item)
-        if not g or f"D{g[2]}" not in BARS or not 1 <= int(g[1]) <= (7 if n > 1 else 5) or not 7.5 <= float(g[3]) <= 30:
+        if not g or f"D{g[2]}" not in BARS or not 1 <= int(g[1]) <= (10 if n > 1 else 8) or not 7.5 <= float(g[3]) <= 30:
             raise InputError(f"指定鋼筋看不懂「{item}」，格式為 編號:D號數@間距cm，間距 7.5～30")
         out[int(g[1])] = (f"D{g[2]}", float(g[3]))
+    return out
+
+
+def parse_soil(text):
+    """回傳 [(名稱, 厚度 m, 單位重 kgf/m3, N 值)]。"""
+    out = []
+    for item in filter(None, (x.strip() for x in re.split(r"[;；\n]", text))):
+        v = [x.strip() for x in re.split(r"[:：]", item)]
+        try:
+            name, h, g, n = v[0][:12], float(v[1]), float(v[2]), float(v[3])
+        except (IndexError, ValueError):
+            raise InputError(f"地層看不懂「{item}」，格式為 名稱:厚度:單位重:N值")
+        if not (name and 0.1 <= h <= 100 and 1200 <= g <= 2700 and 0 <= n <= 200):
+            raise InputError(f"地層「{name}」超出範圍：厚度 0.1～100 m、單位重 1200～2700、N 值 0～200")
+        out.append((name, h, g, n))
+    if not 1 <= len(out) <= 10:
+        raise InputError("地層需 1～10 層")
+    return out
+
+
+def column(soil, a, b):
+    """深度 a～b 的 [(名稱, 上, 下, 單位重, N)]。最下層視為無限延伸。"""
+    out, z = [], 0.0
+    for i, (name, h, g, n) in enumerate(soil):
+        e = z + h if i < len(soil) - 1 else math.inf
+        if min(e, b) > max(z, a):
+            out.append((name, max(z, a), min(e, b), g, n))
+        z = e
     return out
 
 
@@ -87,6 +126,10 @@ def parse(raw):
         raise InputError("版厚或牆厚太薄，放不下雙層鋼筋與保護層")
     if p.N > 2:
         p.ENV = "both"  # 範本只有單孔、雙孔的輪重加權係數，三孔以上一律取包絡
+    p.soil = parse_soil(p.SOIL)
+    if not re.fullmatch(r"[\w-]{0,12}", p.NO):
+        raise InputError("圖號字首只能用文字、數字與連字號，最多 12 字")
+    p.SC = int(p.SC)
     p.bars = parse_bars(p.BARSET, p.N)
     p.vehicle = p.TYPE == "bridge" and p.P > 0
     return p

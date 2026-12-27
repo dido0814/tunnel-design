@@ -8,13 +8,14 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote
-from . import params, pipeline
+from . import bridge, params, pipeline
 
-HERE, OUT = Path(__file__).parent, Path.cwd() / "成果"
+HERE, OUT = Path(__file__).parent.parent / "docs", Path.cwd() / "成果"
 JOBS, LOCK = {}, threading.Lock()
 
 
 def work(job, raw, sap):
+    """sap=True：只用 SAP2000 分析，內力留給後續步驟。sap=False：產生計算書、數量與設計圖。"""
     com = None
     try:
         if sap:
@@ -23,7 +24,12 @@ def work(job, raw, sap):
             except ImportError:
                 raise RuntimeError("這台電腦沒有 comtypes，無法連 SAP2000。SAP2000 分析只能在裝有 SAP2000 的 Windows 執行")
             com.CoInitialize()
-        job["result"] = pipeline.run(raw, job["dir"], sap, lambda s: job["log"].append(s))
+        log = job["log"].append
+        if sap:
+            bridge.LAST["a"] = pipeline.analyse(raw, job["dir"], True, log)
+            job["result"] = {}
+        else:
+            job["result"] = pipeline.run(raw, job["dir"], log=log, a=bridge.current(raw))
     except Exception as e:
         traceback.print_exc()
         job["error"] = str(e) or type(e).__name__
@@ -61,10 +67,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return
         parts = [unquote(x) for x in self.path.split("?")[0].strip("/").split("/")]
-        if parts == [""]:
-            return self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
-        if parts == ["spec"]:
-            return self.send(200, [dict(zip(("key", "group", "label", "unit", "default", "range", "note"), s)) for s in params.SPEC])
+        if parts == ["mode"]:
+            return self.send(200, {"local": True})
+        f = HERE.joinpath(*(parts if parts != [""] else ["index.html"])).resolve()
+        if f.is_relative_to(HERE.resolve()) and f.is_file():
+            t = "text/javascript" if f.suffix == ".js" else mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+            return self.send(200, f.read_bytes(), t + ("; charset=utf-8" if t.startswith("text") else ""))
         job = JOBS.get(parts[1]) if len(parts) > 1 else None
         if job and parts[0] == "job" and len(parts) == 2:
             return self.send(200, {k: job[k] for k in ("log", "done", "error", "result")})
@@ -80,10 +88,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local():
             return
-        if self.path != "/run" or "json" not in self.headers.get("Content-Type", ""):
+        if self.path not in ("/run", "/calc", "/size") or "json" not in self.headers.get("Content-Type", ""):
             return self.send(404, {"error": "找不到"})
         try:
             q = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 100000)))
+            if self.path != "/run":
+                return self.send(200, (bridge.calc if self.path == "/calc" else bridge.size)(json.dumps(q["input"])).encode())
             raw, sap = dict(q["input"]), bool(q.get("sap"))
             params.parse(raw)
         except params.InputError as e:

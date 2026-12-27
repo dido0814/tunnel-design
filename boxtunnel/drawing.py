@@ -1,14 +1,17 @@
 """設計圖：S-01 結構尺寸圖、S-02 配筋圖。DXF 以 mm 為單位 1:1 繪製，A3 圖框依比例放大。鋼筋編號依公司範本。"""
 import math
 from pathlib import Path
-import ezdxf
-from ezdxf.enums import TextEntityAlignment as TA
+try:
+    import ezdxf
+    from ezdxf.enums import TextEntityAlignment as TA
+except ImportError:   # 網頁版先算結果，出圖時才載入 ezdxf
+    from types import SimpleNamespace
+    TA = SimpleNamespace(LEFT=None, MIDDLE_CENTER=None)
 from .design import ROLE, area
 from .params import BARS, show
-from .plots import cjk_font
 
 LAYERS = {"CONC": (7, 50), "REBAR": (1, 35), "DIST": (5, 25), "DIM": (3, 13), "TEXT": (7, 18), "GROUND": (8, 18), "FRAME": (7, 70)}
-FONTS = {"WenQuanYi Zen Hei": "wqy-zenhei.ttc"}
+FONTS = {"WenQuanYi Zen Hei": "wqy-zenhei.ttc", "Noto Sans TC": "font.ttf", "Microsoft JhengHei": "msjh.ttc"}
 SCALES = (15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250)
 
 
@@ -17,7 +20,7 @@ class Sheet:
         self.S, self.W, self.H = S, 420 * S, 297 * S
         d = self.doc = ezdxf.new("R2010", setup=True)
         d.units = ezdxf.units.MM
-        d.styles.new("TC", dxfattribs={"font": FONTS.get(cjk_font(), "msjh.ttc")})
+        d.styles.new("TC", dxfattribs={"font": "msjh.ttc"})
         for n, (c, w) in LAYERS.items():
             d.layers.add(n, color=c, lineweight=w)
         ds = d.dimstyles.new("BOX", dxfattribs=dict(dimtxt=2.5, dimscale=S, dimasz=1.8, dimexe=1, dimexo=1.5, dimgap=0.8, dimdec=0, dimtad=1, dimtih=0, dimtoh=0, dimclrd=3, dimclre=3, dimclrt=7))
@@ -122,8 +125,8 @@ def _pick(w, h, pw, ph):
 def outline(m, info):
     p, g = m.p, Geo(m)
     show_gl = p.D * 1000 <= 0.8 * g.Ht
-    S = _pick(g.B, g.Ht + (p.D * 1000 if show_gl else 0), 270, 150)
-    sh = Sheet(m, "S-01", "結構尺寸圖", info, S)
+    S = max(p.SC, _pick(g.B, g.Ht + (p.D * 1000 if show_gl else 0), 270, 150))
+    sh = Sheet(m, (p.NO or "S") + "-01", "結構尺寸圖", info, S)
     ox, oy = (sh.W - g.B) / 2, 78 * S
     _section(sh, g, ox, oy)
     top = oy + g.Ht
@@ -186,8 +189,8 @@ def concrete(m):
 
 def rebar(m, r, info, rows):
     p, g = m.p, Geo(m)
-    S = _pick(g.B, g.Ht, 195, 170)
-    sh = Sheet(m, "S-02", "配筋圖", info, S)
+    S = max(p.SC, _pick(g.B, g.Ht, 195, 170))
+    sh = Sheet(m, (p.NO or "S") + "-02", "配筋圖", info, S)
     ox, oy = 14 * S + (232 * S - g.B) / 2, 150 * S - g.Ht / 2
     _section(sh, g, ox, oy)
     c, ci, F, cut, mk = p.COVO * 10, p.COVI * 10, g.F, m.cuts, r.marks
@@ -304,12 +307,14 @@ def save(sheets, folder, pdf, png=None):
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    from .plots import cjk_font
     out = []
     cfg = Configuration(background_policy=BackgroundPolicy.WHITE, color_policy=ColorPolicy.BLACK)
     with PdfPages(pdf) as pp:
         for no, (name, sh) in enumerate(sheets, 1):
             fn = Path(folder) / f"{name}.dxf"
             sh.doc.saveas(fn)
+            sh.doc.styles.get("TC").dxf.font = FONTS.get(cjk_font(), "msjh.ttc")   # 只影響 PDF、PNG；DXF 一律用微軟正黑體
             out.append(fn)
             fig = Figure(figsize=(420 / 25.4, 297 / 25.4))
             ax = fig.add_axes([0, 0, 1, 1])

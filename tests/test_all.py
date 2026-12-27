@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 import docx
 import pytest
-from boxtunnel import design, model, params, pipeline, sap, solver, web
+from boxtunnel import bridge, design, model, params, pipeline, quantity, sap, solver, web
 
 BASE = dict(S=5.3, H=1.9, D=0, TT=.45, TB=.5, TW=.35, TM=.3, F=.4, GM=1860, DL="19")
 
@@ -138,7 +138,7 @@ def test_underdesign_is_reported():
     assert r.failures
 
 
-@pytest.mark.parametrize("raw", [dict(S="nan"), dict(S=7), dict(N="4"), dict(BARSET="1:D99@15"), dict(X=1), dict(F=.8, H=1.2), dict(TT=.2, COVO=12)])
+@pytest.mark.parametrize("raw", [dict(S="nan"), dict(S=7), dict(N="4"), dict(BARSET="1:D99@15"), dict(X=1), dict(F=.8, H=1.2), dict(TT=.2, COVO=12), dict(SOIL="砂土:x:1900:5"), dict(SOIL=""), dict(NO="a/b")])
 def test_bad_input(raw):
     with pytest.raises(params.InputError):
         params.parse(raw)
@@ -238,12 +238,63 @@ def test_web_guards():
             return urllib.request.urlopen(q).status
         except urllib.error.HTTPError as e:
             return e.code
-    assert code("/spec") == 200
-    assert code("/spec", Host="evil.example") == 403
+    assert code("/") == code("/mode") == code("/lib/three.module.min.js") == 200
+    assert code("/mode", Host="evil.example") == 403
+    assert code("/calc", {"input": {}}) == 200
     assert code("/run", {"input": {}}, Origin="http://evil.example") == 403
     assert code("/run", {"input": {"S": 99}}) == 400
     assert code("/file/x/..%2f..%2fetc") == 404
+    assert code("/..%2fREADME.md") == code("/../README.md") == 404
     s.shutdown()
+
+
+def test_quantity_by_hand():
+    p = params.parse(dict(S=3, H=2, D=1, TT=.4, TB=.4, TW=.3, TM=.3, F=.3, LEN=20, WW=.6, SL=.5, LOSS=10))
+    m = model.build(p)
+    q = {a: (x, y) for a, _, x, y, _ in quantity.items(m, [[1, "", "D16", 0, 0, 0, 0, 100.0]])}
+    con = 6.9 * 2.8 - 2 * (6 - 4 * .3 ** 2 / 2)
+    assert q["箱涵混凝土"] == pytest.approx((con, con * 20))
+    form = 2 * 2.8 + 2 * (2 * 1.4 + 2.4 + 4 * .3 * 2 ** .5) + .2
+    assert q["模板"] == pytest.approx((form, form * 20 + 2 * con))
+    assert q["鋼筋合計"] == pytest.approx((110, 2200))
+    bot = 6.9 + .2 + 1.2
+    dig = (bot + bot + 2 * .5 * 3.9) / 2 * 3.9
+    assert q["開挖"][0] == pytest.approx(dig)
+    assert q["回填"][0] == pytest.approx(dig - 6.9 * 2.8 - .71)
+    assert q["餘土"][0] == pytest.approx(6.9 * 2.8 + .71)
+
+
+def test_flotation():
+    p = params.parse(dict(D=1, GWL=0, SOIL="砂土:9:2000:10"))
+    B = 7.0
+    f = design.flotation(p, B)
+    W = 2.4 * (B * 2.8 - 2 * (6 - 2 * .3 ** 2))
+    assert f.fs == pytest.approx((W + B * 1 * (2 - 1)) / (B * 2.8), rel=1e-3)
+    assert design.flotation(params.parse(dict(GWL=20)), B) is None
+
+
+def test_soil_layers():
+    ls = params.parse_soil("回填土:1:1800:5;砂土:4:2000:15")
+    assert len(ls) == 2 and ls[1][0] == "砂土"
+
+
+def test_judge_and_size():
+    raw = dict(S=5.5, TT=.25, TB=.25, F=.2)
+    r = json.loads(bridge.calc(json.dumps(raw)))
+    assert any(x[3] == "bad" for x in r["judge"]) and r["suggest"]["TT"] > .25
+    z = json.loads(bridge.size(json.dumps(raw)))
+    assert z["ok"]
+    r = json.loads(bridge.calc(json.dumps({**raw, **z["t"]})))
+    assert not any(x[3] == "bad" for x in r["judge"]) and not r["fail"]
+
+
+def test_manual_bars_and_reuse():
+    a = json.loads(bridge.calc("{}"))
+    used = bridge.LAST["a"]
+    b = json.loads(bridge.calc(json.dumps(dict(BARSET="8:D10@30", LEN=50))))
+    assert bridge.LAST["a"] is used and not a["fail"] and b["fail"]
+    bridge.calc(json.dumps(dict(S=4)))
+    assert bridge.LAST["a"] is not used
 
 
 def test_static_page_is_current():
